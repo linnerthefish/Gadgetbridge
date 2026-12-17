@@ -22,6 +22,7 @@ import android.content.Context
 import android.content.Intent
 import nodomain.freeyourgadget.gadgetbridge.GBApplication
 import nodomain.freeyourgadget.gadgetbridge.database.PeriodicDbExporter
+import nodomain.freeyourgadget.gadgetbridge.nostr.NostrSyncScheduler
 import nodomain.freeyourgadget.gadgetbridge.util.GBPrefs
 import nodomain.freeyourgadget.gadgetbridge.util.backup.PeriodicZipExporter
 import org.slf4j.Logger
@@ -35,6 +36,9 @@ class AutoStartReceiver : BroadcastReceiver() {
         }
 
         LOG.info("Received {}", intent.action)
+
+        // AlarmManager alarms do not survive a reboot, re-arm the Nostr sync fallback
+        NostrSyncScheduler.enable(context)
 
         if (!GBApplication.getPrefs().autoStart) {
             LOG.info("Not starting, auto-start is disabled")

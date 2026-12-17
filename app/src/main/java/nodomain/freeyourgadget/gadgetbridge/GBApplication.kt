@@ -61,6 +61,8 @@ import nodomain.freeyourgadget.gadgetbridge.externalservices.ExternalServiceRegi
 import nodomain.freeyourgadget.gadgetbridge.impl.GBDevice
 import nodomain.freeyourgadget.gadgetbridge.model.DeviceService
 import nodomain.freeyourgadget.gadgetbridge.model.weather.WeatherRepository
+import nodomain.freeyourgadget.gadgetbridge.nostr.NostrSyncScheduler
+import nodomain.freeyourgadget.gadgetbridge.nostr.NostrSyncTriggers
 import nodomain.freeyourgadget.gadgetbridge.prefs.GBPrefsMigrator
 import nodomain.freeyourgadget.gadgetbridge.service.NotificationCollectorMonitorService
 import nodomain.freeyourgadget.gadgetbridge.util.AndroidUtils
@@ -235,6 +237,8 @@ open class GBApplication : Application() {
         if (!GBEnvironment.env().isTest) {
             PeriodicDbExporter.scheduleNextExecution(this)
             PeriodicZipExporter.scheduleNextExecution(this)
+            NostrSyncScheduler.enable(this)
+            NostrSyncTriggers.register(this)
             NotificationAppRepository.loadInBackground()
         }
 

@@ -3,10 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
 
-    <!--
-        Comment in for testing Pebble Emulator
-        <uses-permission android:name="android.permission.INTERNET" />
-    -->
+    <!-- Nostr sync sidecar publishes encrypted daily health events directly to a relay -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Used for Bluetooth access -->
     <!--
         Request legacy Bluetooth permissions on older devices.
@@ -55,9 +54,6 @@
     <!-- Read passes from FossWallet -->
     <uses-permission android:name="nz.eloque.foss_wallet.READ_CARDS"/>
     <uses-permission android:name="nz.eloque.foss_wallet.dev.READ_CARDS"/>
-
-    <!-- Make sure we don't get the INTERNET permission even when a dependency requires it -->
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
 
     <!-- Internet Helper -->
     <uses-permission android:name="nodomain.freeyourgadget.internethelper.INTERNET"/>
@@ -244,6 +240,10 @@
         <activity
             android:name=".activities.automations.AutoExportFitSettingsActivity"
             android:label="@string/pref_header_auto_export_fit"
+            android:parentActivityName=".activities.SettingsActivity" />
+        <activity
+            android:name=".nostr.NostrSyncPreferencesActivity"
+            android:label="@string/nostr_sync_title"
             android:parentActivityName=".activities.SettingsActivity" />
         <activity
             android:name=".activities.maps.MapsTrackActivity"
@@ -788,6 +788,10 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".nostr.NostrSyncReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".externalevents.BluetoothStateChangeReceiver"

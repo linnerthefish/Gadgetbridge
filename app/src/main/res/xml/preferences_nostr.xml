@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:iconSpaceReserved="false">
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="nostr_sync_enabled"
+        android:layout="@layout/preference_checkbox"
+        android:summary="@string/nostr_sync_enabled_summary"
+        android:title="@string/nostr_sync_enabled"
+        app:iconSpaceReserved="false" />
+
+    <PreferenceCategory
+        android:title="@string/nostr_sync_category_connection"
+        app:iconSpaceReserved="false">
+
+        <EditTextPreference
+            android:defaultValue="wss://chat.srcz.one/"
+            android:key="nostr_sync_relay"
+            android:title="@string/nostr_sync_relay"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false"
+            app:useSimpleSummaryProvider="true" />
+
+        <EditTextPreference
+            android:defaultValue=""
+            android:key="nostr_sync_private_key"
+            android:title="@string/nostr_sync_private_key"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <Preference
+            android:key="nostr_sync_copy_npub"
+            android:title="@string/nostr_sync_copy_npub"
+            app:iconSpaceReserved="false" />
+
+        <Preference
+            android:key="nostr_sync_generate_key"
+            android:title="@string/nostr_sync_generate_key"
+            app:iconSpaceReserved="false" />
+
+        <EditTextPreference
+            android:defaultValue=""
+            android:key="nostr_sync_recipient"
+            android:title="@string/nostr_sync_recipient"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        android:title="@string/nostr_sync_category_events"
+        app:iconSpaceReserved="false">
+
+        <EditTextPreference
+            android:defaultValue="30079"
+            android:key="nostr_sync_kind"
+            android:maxLength="5"
+            android:title="@string/nostr_sync_kind"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+
+        <EditTextPreference
+            android:defaultValue="gb-daily-"
+            android:key="nostr_sync_dtag_prefix"
+            android:title="@string/nostr_sync_dtag_prefix"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+
+        <EditTextPreference
+            android:defaultValue="7"
+            android:key="nostr_sync_days"
+            android:maxLength="3"
+            android:title="@string/nostr_sync_days"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+
+        <EditTextPreference
+            android:defaultValue="6"
+            android:key="nostr_sync_interval_hours"
+            android:maxLength="3"
+            android:title="@string/nostr_sync_interval_hours"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        android:title="@string/nostr_sync_category_status"
+        app:iconSpaceReserved="false">
+
+        <Preference
+            android:key="nostr_sync_now"
+            android:summary="@string/nostr_sync_now_summary"
+            android:title="@string/nostr_sync_now"
+            app:iconSpaceReserved="false" />
+
+        <Preference
+            android:key="nostr_sync_status"
+            android:title="@string/nostr_sync_status"
+            app:iconSpaceReserved="false" />
+
+        <Preference
+            android:key="nostr_sync_reset_state"
+            android:summary="@string/nostr_sync_reset_state_summary"
+            android:title="@string/nostr_sync_reset_state"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -78,6 +78,7 @@ import nodomain.freeyourgadget.gadgetbridge.activities.quicksettings.QuickSettin
 import nodomain.freeyourgadget.gadgetbridge.externalevents.TimeChangeReceiver;
 import nodomain.freeyourgadget.gadgetbridge.externalevents.comaps.CoMapsNavigationReceiverFactory;
 import nodomain.freeyourgadget.gadgetbridge.externalevents.opentracks.OpenTracksController;
+import nodomain.freeyourgadget.gadgetbridge.nostr.NostrSyncPreferencesActivity;
 import nodomain.freeyourgadget.gadgetbridge.util.FileUtils;
 import nodomain.freeyourgadget.gadgetbridge.util.GB;
 import nodomain.freeyourgadget.gadgetbridge.util.GBPrefs;
@@ -123,6 +124,8 @@ public class SettingsActivity extends AbstractSettingsActivityV2 implements Acti
             open(ElevationSettingsActivity.class, result);
         } else if (result.getResourceFile() == R.xml.automations_settings) {
             open(AutomationsSettingsActivity.class, result);
+        } else if (result.getResourceFile() == R.xml.preferences_nostr) {
+            open(NostrSyncPreferencesActivity.class, result);
         } else if (result.getResourceFile() == R.xml.internethelper_preferences) {
             open(InternetHelperPreferencesActivity.class, result);
         } else {
@@ -171,6 +174,7 @@ public class SettingsActivity extends AbstractSettingsActivityV2 implements Acti
             index(R.xml.map_settings, R.string.maps_settings);
             index(R.xml.elevation_settings, R.string.elevation_correction);
             index(R.xml.automations_settings, R.string.pref_header_automations);
+            index(R.xml.preferences_nostr, R.string.nostr_sync_title);
             if (!GBApplication.hasDirectInternetAccess())
                 index(R.xml.internethelper_preferences, R.string.prefs_internet_helper_title);
 
@@ -191,6 +195,15 @@ public class SettingsActivity extends AbstractSettingsActivityV2 implements Acti
             if (pref != null) {
                 pref.setOnPreferenceClickListener(preference -> {
                     Intent enableIntent = new Intent(requireContext(), ChartsPreferencesActivity.class);
+                    startActivity(enableIntent);
+                    return true;
+                });
+            }
+
+            pref = findPreference("pref_nostr_sync");
+            if (pref != null) {
+                pref.setOnPreferenceClickListener(preference -> {
+                    Intent enableIntent = new Intent(requireContext(), NostrSyncPreferencesActivity.class);
                     startActivity(enableIntent);
                     return true;
                 });

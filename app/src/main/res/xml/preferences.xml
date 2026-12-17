@@ -309,6 +309,13 @@
         app:iconSpaceReserved="false" />
 
     <Preference
+        android:icon="@drawable/ic_sync"
+        android:key="pref_nostr_sync"
+        android:summary="@string/nostr_sync_summary"
+        android:title="@string/nostr_sync_title"
+        app:iconSpaceReserved="false" />
+
+    <Preference
         android:icon="@drawable/ic_map"
         android:key="pref_category_maps"
         android:title="@string/maps"
