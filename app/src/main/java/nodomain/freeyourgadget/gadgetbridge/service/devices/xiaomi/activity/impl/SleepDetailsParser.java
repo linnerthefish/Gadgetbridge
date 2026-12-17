@@ -52,7 +52,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
 
     @Override
     public boolean parse(final Context context, final GBDevice gbDevice, final XiaomiActivityFileId fileId, final byte[] bytes) {
-        // Seems to come both as DetailType.DETAILS (version 2) and DetailType.SUMMARY (version 4, 5)
+        // Seems to come both as DetailType.DETAILS (version 2) and DetailType.SUMMARY (version 4, 5, 6)
         final int version = fileId.getVersion();
         final int headerSize;
         switch (version) {
@@ -64,6 +64,9 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                 break;
             case 5:
                 headerSize = 2;
+                break;
+            case 6:
+                headerSize = 3;
                 break;
             default:
                 LOG.warn("Unknown sleep details version {}", fileId.getVersion());
@@ -136,48 +139,14 @@ public class SleepDetailsParser extends XiaomiActivityParser {
             headerIdx += 5;
         }
 
-        // Heart rate samples
-        if (validData(header, headerIdx)) {
-            LOG.debug("Heart rate samples from offset {}", Integer.toHexString(buf.position()));
-            final int unit = buf.getShort(); // Time unit (i.e sample rate)
-            final int count = buf.getShort();
-
-            if (count > 0) {
-                // If version is less than 2 firstRecordTime is bedTime
-                if (fileId.getVersion() >= 2) {
-                    final int firstRecordTime = buf.getInt();
-                }
-
-                // Skip count samples - each sample is a u8
-                //   timestamp of each sample is firstRecordTime + (unit * index)
-                buf.position(buf.position() + count);
-            }
-        }
-        headerIdx++;
-
-        // SpO2 samples
-        if (validData(header, headerIdx)) {
-            LOG.debug("SpO₂ samples from offset {}", Integer.toHexString(buf.position()));
-            final int unit = buf.getShort(); // Time unit (i.e sample rate)
-            final int count = buf.getShort();
-
-            if (count > 0) {
-                // If version is less than 2 firstRecordTime is bedTime
-                if (fileId.getVersion() >= 2) {
-                    final int firstRecordTime = buf.getInt();
-                }
-
-                // Skip count samples - each sample is a u8
-                //   timestamp of each sample is firstRecordTime + (unit * index)
-                buf.position(buf.position() + count);
-            }
-        }
-        headerIdx++;
-
-        // snore samples
-        if (fileId.getVersion() >= 3) {
+        // v6 drops the compact HR/SpO2/snore preamble and instead places a 24-byte fixed
+        // block plus three [unit][count][firstTime][data] tables before the stage packets.
+        // Skip parsing it entirely and let readStagePacketHeader scan forward to the first
+        // stage packet magic (fb fa fc ff) below.
+        if (version < 6) {
+            // Heart rate samples
             if (validData(header, headerIdx)) {
-                LOG.debug("Snore level samples from offset {}", Integer.toHexString(buf.position()));
+                LOG.debug("Heart rate samples from offset {}", Integer.toHexString(buf.position()));
                 final int unit = buf.getShort(); // Time unit (i.e sample rate)
                 final int count = buf.getShort();
 
@@ -187,12 +156,52 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                         final int firstRecordTime = buf.getInt();
                     }
 
-                    // Skip count samples - each sample is a float
+                    // Skip count samples - each sample is a u8
                     //   timestamp of each sample is firstRecordTime + (unit * index)
-                    buf.position(buf.position() + count * 4);
+                    buf.position(buf.position() + count);
                 }
             }
             headerIdx++;
+
+            // SpO2 samples
+            if (validData(header, headerIdx)) {
+                LOG.debug("SpO₂ samples from offset {}", Integer.toHexString(buf.position()));
+                final int unit = buf.getShort(); // Time unit (i.e sample rate)
+                final int count = buf.getShort();
+
+                if (count > 0) {
+                    // If version is less than 2 firstRecordTime is bedTime
+                    if (fileId.getVersion() >= 2) {
+                        final int firstRecordTime = buf.getInt();
+                    }
+
+                    // Skip count samples - each sample is a u8
+                    //   timestamp of each sample is firstRecordTime + (unit * index)
+                    buf.position(buf.position() + count);
+                }
+            }
+            headerIdx++;
+
+            // snore samples
+            if (fileId.getVersion() >= 3) {
+                if (validData(header, headerIdx)) {
+                    LOG.debug("Snore level samples from offset {}", Integer.toHexString(buf.position()));
+                    final int unit = buf.getShort(); // Time unit (i.e sample rate)
+                    final int count = buf.getShort();
+
+                    if (count > 0) {
+                        // If version is less than 2 firstRecordTime is bedTime
+                        if (fileId.getVersion() >= 2) {
+                            final int firstRecordTime = buf.getInt();
+                        }
+
+                        // Skip count samples - each sample is a float
+                        //   timestamp of each sample is firstRecordTime + (unit * index)
+                        buf.position(buf.position() + count * 4);
+                    }
+                }
+                headerIdx++;
+            }
         }
 
         final List<XiaomiSleepStageSample> stages = new ArrayList<>();
@@ -228,7 +237,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                 //  - Summary = 16,
                 //  - Stages = 17
 
-                if (type == 0x2 || type == 0x3 || type == 0x9 || type == 0xc || type == 0xd || type == 0xe || type == 0xf || type == 0x12) {
+                if (type == 0x2 || type == 0x3 || type == 0x9 || type == 0xc || type == 0xd || type == 0xe || type == 0xf || type == 0x12 || type == 0x13) {
                     // the bytes reserved for the data length are believed to be flags, as they
                     // do not actually have any data following the headers
                     continue;
