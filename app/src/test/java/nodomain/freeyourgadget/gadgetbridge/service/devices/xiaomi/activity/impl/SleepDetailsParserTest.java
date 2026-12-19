@@ -12,6 +12,10 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
+import nodomain.freeyourgadget.gadgetbridge.database.DBHelper;
+import nodomain.freeyourgadget.gadgetbridge.devices.GenericSleepScoreSampleProvider;
+import nodomain.freeyourgadget.gadgetbridge.entities.GenericSleepScoreSample;
+import nodomain.freeyourgadget.gadgetbridge.impl.GBDevice;
 import nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId;
 import nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityParser;
 import nodomain.freeyourgadget.gadgetbridge.test.TestBase;
@@ -22,12 +26,15 @@ import nodomain.freeyourgadget.gadgetbridge.test.TestBase;
  * observed on the Smart Band 11 and contain invented values.
  */
 public class SleepDetailsParserTest extends TestBase {
-    private SleepDetailsParser parse(final String name) throws Exception {
-        final byte[] bytes;
+    private byte[] readFixture(final String name) throws Exception {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream("xiaomi/sleep/" + name)) {
             assertNotNull(name, in);
-            bytes = in.readAllBytes();
+            return in.readAllBytes();
         }
+    }
+
+    private SleepDetailsParser parse(final String name) throws Exception {
+        final byte[] bytes = readFixture(name);
         final XiaomiActivityFileId fileId = XiaomiActivityFileId.from(bytes);
         assertEquals(6, fileId.getVersion());
         final XiaomiActivityParser parser = XiaomiActivityParser.create(fileId, getContext());
@@ -100,6 +107,20 @@ public class SleepDetailsParserTest extends TestBase {
         assertEquals(480, (int) parser.summaries.get(0).getTotalDuration());
         assertFalse(parser.stages.isEmpty());
         assertFalse(parser.heartPulseSamples.isEmpty());
+
+        assertEquals(88, parser.sleepEfficiency);
+        assertNotNull(parser.hrvSummary);
+        assertEquals(34, parser.hrvSummary.avg);
+        assertEquals(5, parser.hrvSummary.sd);
+        assertEquals(34, parser.hrvSummary.median);
+        assertEquals(25, parser.hrvSummary.lowerPct);
+        assertEquals(75, parser.hrvSummary.upperPct);
+        assertEquals(50, parser.hrvSummary.middlePct);
+        assertEquals(1700000000L, parser.hrvSummary.timestamp);
+        assertEquals(50, parser.hrvSummary.max);
+        assertEquals(20, parser.hrvSummary.min);
+        assertEquals(60, parser.hrvSummary.baselineMax);
+        assertEquals(15, parser.hrvSummary.baselineMin);
     }
 
     @Test
@@ -117,6 +138,8 @@ public class SleepDetailsParserTest extends TestBase {
         assertEquals(3, countValid(parser.hrvSeries.values));
         assertEquals(1, parser.summaries.size());
         assertFalse(parser.stages.isEmpty());
+        assertEquals(88, parser.sleepEfficiency);
+        assertNotNull(parser.hrvSummary);
     }
 
     @Test
@@ -128,5 +151,32 @@ public class SleepDetailsParserTest extends TestBase {
         assertEquals(4, parser.spo2Series.values.length);
         assertEquals(2, parser.hrvSeries.values.length);
         assertEquals(1, countValid(parser.hrvSeries.values));
+        // quality bit is clear, but the metadata (including efficiency) is still present
+        assertEquals(80, parser.sleepEfficiency);
+        assertNotNull(parser.hrvSummary);
+    }
+
+    @Test
+    public void persistsV6SleepEfficiencyAsSleepScoreIdempotently() throws Exception {
+        final GBDevice device = createDummyGDevice("00:00:00:00:11:11");
+        DBHelper.getDevice(device, daoSession);
+
+        final byte[] bytes = readFixture("sleep-v6-no-spo2.bin");
+        final XiaomiActivityFileId fileId = XiaomiActivityFileId.from(bytes);
+        final long wakeupTimestamp = 1700025200L * 1000L;
+        final GenericSleepScoreSampleProvider provider = new GenericSleepScoreSampleProvider(device, daoSession);
+
+        final SleepDetailsParser firstParser = (SleepDetailsParser) XiaomiActivityParser.create(fileId, getContext());
+        assertTrue(firstParser.parse(getContext(), device, fileId, bytes));
+        List<GenericSleepScoreSample> scores = provider.getAllSamples(wakeupTimestamp, wakeupTimestamp);
+        assertEquals(1, scores.size());
+        assertEquals(88, scores.get(0).getSleepScore());
+
+        // Reprocessing the same session must overwrite the same (timestamp, device) row.
+        final SleepDetailsParser secondParser = (SleepDetailsParser) XiaomiActivityParser.create(fileId, getContext());
+        assertTrue(secondParser.parse(getContext(), device, fileId, bytes));
+        scores = provider.getAllSamples(wakeupTimestamp, wakeupTimestamp);
+        assertEquals(1, scores.size());
+        assertEquals(88, scores.get(0).getSleepScore());
     }
 }

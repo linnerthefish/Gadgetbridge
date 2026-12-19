@@ -39,12 +39,14 @@ import nodomain.freeyourgadget.gadgetbridge.database.DBHelper;
 import nodomain.freeyourgadget.gadgetbridge.devices.HeartPulseSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.GenericHrvValueSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.GenericRespiratoryRateSampleProvider;
+import nodomain.freeyourgadget.gadgetbridge.devices.GenericSleepScoreSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.XiaomiSleepStageSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.XiaomiSleepTimeSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.xiaomi.XiaomiSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.entities.DaoSession;
 import nodomain.freeyourgadget.gadgetbridge.entities.Device;
-import nodomain.freeyourgadget.gadgetbridge.entities.GenericHrvValueSample;
+import nodomain.freeyourgadget\gadgetbridge.entities.GenericHrvValueSample;
+import nodomain.freeyourgadget.gadgetbridge.entities.GenericSleepScoreSample;
 import nodomain.freeyourgadget.gadgetbridge.entities.HeartPulseSample;
 import nodomain.freeyourgadget.gadgetbridge.entities.User;
 import nodomain.freeyourgadget.gadgetbridge.entities.GenericRespiratoryRateSample;
@@ -78,6 +80,11 @@ public class SleepDetailsParser extends XiaomiActivityParser {
     List<GenericRespiratoryRateSample> respiratoryRateSamples = new ArrayList<>();
     @VisibleForTesting
     boolean stagesParseFailed;
+    @VisibleForTesting
+    int sleepEfficiency = -1;
+    @VisibleForTesting
+    HrvSummary hrvSummary;
+    private long sleepWakeupTimeMs;
 
     @Override
     public boolean parse(final Context context, final GBDevice gbDevice, final XiaomiActivityFileId fileId, final byte[] bytes) {
@@ -140,6 +147,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
 
         final int wakeupTime = buf.getInt();
         headerIdx++;
+        sleepWakeupTimeMs = wakeupTime * 1000L;
 
         int sleepQuality = -1;
         if (fileId.getVersion() >= 4) {
@@ -173,7 +181,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
 
         Long intoBedTime = null;
         if (fileId.getVersion() >= 5) {
-            final int sleepEfficiency = buf.get() & 0xff; // %
+            sleepEfficiency = buf.get() & 0xff; // %
             final int entrySleepDuration = buf.getInt(); // sleep latency, seconds
             final int inBedDuration = buf.getInt(); // seconds
             final int bedTime2 = buf.getInt(); // goBedTime
@@ -186,9 +194,26 @@ public class SleepDetailsParser extends XiaomiActivityParser {
         }
 
         if (version >= 6) {
-            // Nightly HRV summary (ms), one validity bit per field: u16 avg, sd, median,
-            // lowerPct, upperPct, middlePct, u32 timestamp, u16 max, min, baselineMax, baselineMin
-            buf.get(new byte[24]);
+            // Nightly HRV summary block (24 bytes): u16 avg, sd, median, lowerPct, upperPct,
+            // middlePct, u32 timestamp, u16 max, min, baselineMax, baselineMin.
+            hrvSummary = new HrvSummary(
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getInt() & 0xffffffffL,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff
+            );
+            LOG.debug("Sleep HRV summary: avg={} sd={} median={} lowerPct={} upperPct={} middlePct={} ts={} max={} min={} baselineMax={} baselineMin={}",
+                    hrvSummary.avg, hrvSummary.sd, hrvSummary.median,
+                    hrvSummary.lowerPct, hrvSummary.upperPct, hrvSummary.middlePct,
+                    hrvSummary.timestamp, hrvSummary.max, hrvSummary.min,
+                    hrvSummary.baselineMax, hrvSummary.baselineMin);
             headerIdx += 10;
         }
 
@@ -430,6 +455,28 @@ public class SleepDetailsParser extends XiaomiActivityParser {
             persistSuccess = false;
         }
 
+        // Save the sleep efficiency as the generic sleep score (0-100). It is keyed by the
+        // wakeup time so it falls on the day the user woke up; insertOrReplace on
+        // (timestamp, deviceId) keeps reprocessing the same session idempotent.
+        if (version >= 6 && sleepEfficiency > 0 && sleepEfficiency <= 100 && sleepWakeupTimeMs > 0) {
+            try (DBHandler handler = GBApplication.acquireDB()) {
+                final DaoSession session = handler.getDaoSession();
+
+                final GenericSleepScoreSample scoreSample = new GenericSleepScoreSample();
+                scoreSample.setTimestamp(sleepWakeupTimeMs);
+                scoreSample.setSleepScore(sleepEfficiency);
+
+                if (!new GenericSleepScoreSampleProvider(gbDevice, session)
+                        .persistSamples(Collections.singletonList(scoreSample), context)) {
+                    persistSuccess = false;
+                }
+            } catch (final Exception e) {
+                GB.toast(context, "Error saving sleep score sample", Toast.LENGTH_LONG, GB.ERROR);
+                LOG.error("Error saving sleep score sample", e);
+                persistSuccess = false;
+            }
+        }
+
         if (!stagesParseFailed && !stages.isEmpty()) {
             LOG.debug("Persisting {} sleep stage samples", stages.size());
 
@@ -597,6 +644,49 @@ public class SleepDetailsParser extends XiaomiActivityParser {
         }
 
         return persistSuccess;
+    }
+
+    /**
+     * The 24-byte v6 nightly HRV summary block from the sleep header. The per-minute HRV values
+     * are parsed from the HRV series; this is the band's own summary of the night.
+     */
+    @VisibleForTesting
+    static class HrvSummary {
+        final int avg;
+        final int sd;
+        final int median;
+        final int lowerPct;
+        final int upperPct;
+        final int middlePct;
+        final long timestamp;
+        final int max;
+        final int min;
+        final int baselineMax;
+        final int baselineMin;
+
+        HrvSummary(final int avg,
+                   final int sd,
+                   final int median,
+                   final int lowerPct,
+                   final int upperPct,
+                   final int middlePct,
+                   final long timestamp,
+                   final int max,
+                   final int min,
+                   final int baselineMax,
+                   final int baselineMin) {
+            this.avg = avg;
+            this.sd = sd;
+            this.median = median;
+            this.lowerPct = lowerPct;
+            this.upperPct = upperPct;
+            this.middlePct = middlePct;
+            this.timestamp = timestamp;
+            this.max = max;
+            this.min = min;
+            this.baselineMax = baselineMax;
+            this.baselineMin = baselineMin;
+        }
     }
 
     /**
