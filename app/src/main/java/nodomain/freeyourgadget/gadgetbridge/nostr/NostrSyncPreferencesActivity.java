@@ -174,6 +174,11 @@ public class NostrSyncPreferencesActivity extends AbstractSettingsActivityV2 {
                 return getString(R.string.nostr_sync_recipient_self);
             }
             try {
+                final String trimmed = input.trim();
+                if (Nip05Resolver.isNip05Input(trimmed)) {
+                    Nip05Resolver.validateIdentifier(trimmed);
+                    return truncate(trimmed);
+                }
                 final byte[] pub = NostrKeys.parsePublicKey(input);
                 final String hex = Hex.encode(pub);
                 return truncate(hex);

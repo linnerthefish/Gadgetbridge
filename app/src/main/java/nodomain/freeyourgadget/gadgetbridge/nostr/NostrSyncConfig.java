@@ -98,7 +98,7 @@ public final class NostrSyncConfig {
         if (recipient.isEmpty()) {
             return Secp256k1.xOnlyPublicKey(selfPrivateKey);
         }
-        return NostrKeys.parsePublicKey(recipient);
+        return Nip05Resolver.resolveRecipient(recipient);
     }
 
     public static long getLastSyncTime(Context context) {

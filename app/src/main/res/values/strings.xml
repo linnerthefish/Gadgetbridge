@@ -7116,7 +7116,7 @@ The result is the average of all the measurements.</string>
     <string name="nostr_sync_generate_key_confirm">Generate a new Nostr keypair for Gadgetbridge? The current key will be replaced.</string>
     <string name="nostr_sync_generated_title">New keypair generated</string>
     <string name="nostr_sync_generated_message">npub:\n%1$s\n\nnsec (keep secret):\n%2$s</string>
-    <string name="nostr_sync_recipient">Recipient public key (npub or hex)</string>
+    <string name="nostr_sync_recipient">Recipient (npub, hex or NIP-05 name@domain)</string>
     <string name="nostr_sync_recipient_self">Self (encrypt to my own public key)</string>
     <string name="nostr_sync_category_events">Events</string>
     <string name="nostr_sync_kind">Event kind (30000-39999)</string>
