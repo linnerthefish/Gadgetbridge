@@ -28,6 +28,37 @@ public class Nip05ResolverTest {
         return response(200, "{\"names\":{\"" + name + "\":\"" + pubkey + "\"}}");
     }
 
+    private static String pubkeyFor(final int privateKeyByte) {
+        final byte[] priv = new byte[32];
+        priv[31] = (byte) privateKeyByte;
+        return Hex.encode(Secp256k1.xOnlyPublicKey(priv));
+    }
+
+    /**
+     * A 775-byte response shaped like https://srcz.one/.well-known/nostr.json:
+     * names plus per-pubkey relay lists and a top-level relay. The endpoint does
+     * not filter by ?name=, so the whole document comes back.
+     */
+    private static String realShape775Response(final String yushu, final String yu, final String shu, final String dev) {
+        final StringBuilder json = new StringBuilder();
+        json.append("{\"names\":{");
+        json.append("\"yushu\":\"").append(yushu).append("\",");
+        json.append("\"yu\":\"").append(yu).append("\",");
+        json.append("\"shu\":\"").append(shu).append("\",");
+        json.append("\"dev\":\"").append(dev).append("\"}");
+        json.append(",\"relays\":{");
+        json.append('"').append(yushu).append("\":[\"wss://relay.srcz.one\"],");
+        json.append('"').append(yu).append("\":[\"wss://chat.srcz.one\"],");
+        json.append('"').append(shu).append("\":[\"wss://relay.srcz.one\",\"wss://chat.srcz.one\"],");
+        json.append('"').append(dev).append("\":[\"wss://chat.srcz.one\"]");
+        json.append("},\"relay\":\"wss://chat.srcz.one\"");
+        while (json.length() < 774) {
+            json.append(' ');
+        }
+        json.append('}');
+        return json.toString();
+    }
+
     @Test
     public void resolvesNameAtDomainOverHttps() {
         final AtomicReference<String> requestedUrl = new AtomicReference<>();
@@ -119,7 +150,7 @@ public class Nip05ResolverTest {
     }
 
     @Test
-    public void responseBodyOver512BytesIsRejected() {
+    public void responseBodyOverLimitIsRejected() {
         final byte[] big = new byte[Nip05Resolver.MAX_RESPONSE_BYTES + 1];
         Arrays.fill(big, (byte) ' ');
         try {
@@ -127,7 +158,42 @@ public class Nip05ResolverTest {
                     url -> new Nip05Resolver.HttpResponse(200, big));
             fail("oversized response accepted");
         } catch (IllegalArgumentException e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("512"));
+            assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(Nip05Resolver.MAX_RESPONSE_BYTES)));
+        }
+    }
+
+    @Test
+    public void parsesRealShape775ByteResponseWithRelays() {
+        final String yushu = pubkeyFor(1);
+        final String yu = pubkeyFor(2);
+        final String shu = pubkeyFor(3);
+        final String dev = pubkeyFor(4);
+        final String body = realShape775Response(yushu, yu, shu, dev);
+        assertEquals(775, body.getBytes(StandardCharsets.UTF_8).length);
+
+        final AtomicReference<String> requestedUrl = new AtomicReference<>();
+        final Nip05Resolver.HttpFetcher fetcher = url -> {
+            requestedUrl.set(url);
+            return response(200, body);
+        };
+
+        final byte[] key = Nip05Resolver.resolveRecipient("yushu@srcz.one", fetcher);
+        assertEquals("https://srcz.one/.well-known/nostr.json?name=yushu", requestedUrl.get());
+        assertEquals(yushu, Hex.encode(key));
+
+        try {
+            Nip05Resolver.resolveRecipient("missing@srcz.one", fetcher);
+            fail("missing name accepted");
+        } catch (IllegalArgumentException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("'missing' not found"));
+        }
+
+        final String withNonHex = body.replace("\"yushu\":\"" + yushu + "\"", "\"yushu\":\"not-hex\"");
+        try {
+            Nip05Resolver.resolveRecipient("yushu@srcz.one", url -> response(200, withNonHex));
+            fail("non-hex pubkey accepted");
+        } catch (IllegalArgumentException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("64-char hex"));
         }
     }
 

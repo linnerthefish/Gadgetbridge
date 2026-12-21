@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  * short timeout and the response body is capped at {@link #MAX_RESPONSE_BYTES}.
  */
 public final class Nip05Resolver {
-    public static final int MAX_RESPONSE_BYTES = 512;
+    public static final int MAX_RESPONSE_BYTES = 64 * 1024;
     public static final int TIMEOUT_MS = 5000;
     private static final int MAX_REDIRECTS = 3;
 
