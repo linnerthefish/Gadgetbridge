@@ -1,0 +1,88 @@
+name: Android Build
+
+on:
+  push:
+    branches:
+      - master
+      - feat/nostr-sync
+      - feat/mi-sleep-v6
+  pull_request:
+    branches:
+      - master
+      - feat/nostr-sync
+      - feat/mi-sleep-v6
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: debug
+            task: :app:assembleMainlineDebug
+            apk_path: app/build/outputs/apk/**/debug/*.apk
+          - variant: release
+            task: :app:assembleMainlineRelease
+            apk_path: app/build/outputs/apk/**/release/*.apk
+          - variant: nightly
+            task: :app:assembleMainlineNightly
+            apk_path: app/build/outputs/apk/**/nightly/*.apk
+    env:
+      # Throwaway CI signing keystore committed to this fork (see .github/ci-signing.jks).
+      # Signs debug, release and nightly APKs with a stable key across CI runs.
+      CI_STORE_FILE: ${{ github.workspace }}/.github/ci-signing.jks
+      CI_STORE_PASSWORD: gadgetbridge-ci
+      CI_KEY_ALIAS: gadgetbridge-ci
+      CI_KEY_PASSWORD: gadgetbridge-ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history is needed for the git commit count / changelog build tasks.
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort | tail -n 1)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found" >&2
+            exit 1
+          fi
+          echo "sdkmanager=$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --list 2>/dev/null | grep -E "platforms;android-3[67]|build-tools;3[67]" | head -n 60 || true
+          for pkg in "platform-tools" "platforms;android-37.2" "build-tools;37.0.0"; do
+            "$SDKMANAGER" --install "$pkg" >/dev/null 2>&1 || echo "Could not install $pkg (letting Gradle resolve SDK components)"
+          done
+
+      - name: Build mainline ${{ matrix.variant }} APK
+        run: ./gradlew --no-daemon --no-parallel --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx6g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dci_store_file="$CI_STORE_FILE" -Dci_store_password="$CI_STORE_PASSWORD" -Dci_key_alias="$CI_KEY_ALIAS" -Dci_key_password="$CI_KEY_PASSWORD" ${{ matrix.task }}
+
+      - name: Upload ${{ matrix.variant }} APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gadgetbridge-nostr-${{ matrix.variant }}-${{ github.run_number }}
+          path: ${{ matrix.apk_path }}
+          if-no-files-found: warn

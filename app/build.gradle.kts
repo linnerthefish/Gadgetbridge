@@ -114,6 +114,12 @@ android {
     val nightlyKeyAlias = providers.systemProperty("nightly_key_alias")
     val nightlyKeyPassword = providers.systemProperty("nightly_key_password")
 
+    // CI-only test signing key, passed by the GitHub Actions workflow. Not used for local builds.
+    val ciStoreFile = providers.systemProperty("ci_store_file")
+    val ciStorePassword = providers.systemProperty("ci_store_password")
+    val ciKeyAlias = providers.systemProperty("ci_key_alias")
+    val ciKeyPassword = providers.systemProperty("ci_key_password")
+
     signingConfigs {
         create("nightly") {
             if (nightlyStoreFile.isPresent) {
@@ -121,6 +127,15 @@ android {
                 storePassword = nightlyStorePassword.orNull
                 keyAlias = nightlyKeyAlias.orNull
                 keyPassword = nightlyKeyPassword.orNull
+            }
+        }
+
+        create("ci") {
+            if (ciStoreFile.isPresent) {
+                storeFile = file(ciStoreFile.get())
+                storePassword = ciStorePassword.orNull
+                keyAlias = ciKeyAlias.orNull
+                keyPassword = ciKeyPassword.orNull
             }
         }
     }
@@ -148,15 +163,25 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            if (ciStoreFile.isPresent) {
+                signingConfig = signingConfigs.getByName("ci")
+            }
+        }
+
         getByName("release") {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (ciStoreFile.isPresent) {
+                signingConfig = signingConfigs.getByName("ci")
+            }
         }
 
-        val nightlySigning = if (nightlyStoreFile.isPresent)
-            signingConfigs.getByName("nightly")
-        else
-            signingConfigs.getByName("debug")
+        val nightlySigning = when {
+            nightlyStoreFile.isPresent -> signingConfigs.getByName("nightly")
+            ciStoreFile.isPresent -> signingConfigs.getByName("ci")
+            else -> signingConfigs.getByName("debug")
+        }
 
         create("nightly") {
             initWith(getByName("release"))

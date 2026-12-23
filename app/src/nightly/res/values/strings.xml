@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <resources>
+    <!-- Unique authority so nightly can be installed alongside the official mainline app -->
+    <string translatable="false" name="pebble_content_provider">nodomain.freeyourgadget.gadgetbridge.nightly.provider</string>
     <string translatable="false" name="app_name">@string/application_name_main_nightly</string>
     <string translatable="false" name="title_activity_controlcenter">@string/title_activity_controlcenter_main_nightly</string>
     <string translatable="false" name="about_activity_title">@string/about_activity_title_main_nightly</string>
