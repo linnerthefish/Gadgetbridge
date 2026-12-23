@@ -35,23 +35,23 @@ public class Nip05ResolverTest {
     }
 
     /**
-     * A 775-byte response shaped like https://srcz.one/.well-known/nostr.json:
-     * names plus per-pubkey relay lists and a top-level relay. The endpoint does
-     * not filter by ?name=, so the whole document comes back.
+     * A 775-byte response shaped like a NIP-05 well-known document: names plus
+     * per-pubkey relay lists and a top-level relay. The endpoint does not filter
+     * by ?name=, so the whole document comes back.
      */
-    private static String realShape775Response(final String yushu, final String yu, final String shu, final String dev) {
+    private static String realShape775Response(final String alice, final String bob, final String carol, final String dave) {
         final StringBuilder json = new StringBuilder();
         json.append("{\"names\":{");
-        json.append("\"yushu\":\"").append(yushu).append("\",");
-        json.append("\"yu\":\"").append(yu).append("\",");
-        json.append("\"shu\":\"").append(shu).append("\",");
-        json.append("\"dev\":\"").append(dev).append("\"}");
+        json.append("\"alice\":\"").append(alice).append("\",");
+        json.append("\"bob\":\"").append(bob).append("\",");
+        json.append("\"carol\":\"").append(carol).append("\",");
+        json.append("\"dave\":\"").append(dave).append("\"}");
         json.append(",\"relays\":{");
-        json.append('"').append(yushu).append("\":[\"wss://relay.srcz.one\"],");
-        json.append('"').append(yu).append("\":[\"wss://chat.srcz.one\"],");
-        json.append('"').append(shu).append("\":[\"wss://relay.srcz.one\",\"wss://chat.srcz.one\"],");
-        json.append('"').append(dev).append("\":[\"wss://chat.srcz.one\"]");
-        json.append("},\"relay\":\"wss://chat.srcz.one\"");
+        json.append('"').append(alice).append("\":[\"wss://relay.example.org\"],");
+        json.append('"').append(bob).append("\":[\"wss://chat.example.org\"],");
+        json.append('"').append(carol).append("\":[\"wss://relay.example.org\",\"wss://chat.example.org\"],");
+        json.append('"').append(dave).append("\":[\"wss://chat.example.org\"]");
+        json.append("},\"relay\":\"wss://chat.example.org\"");
         while (json.length() < 774) {
             json.append(' ');
         }
@@ -164,11 +164,11 @@ public class Nip05ResolverTest {
 
     @Test
     public void parsesRealShape775ByteResponseWithRelays() {
-        final String yushu = pubkeyFor(1);
-        final String yu = pubkeyFor(2);
-        final String shu = pubkeyFor(3);
-        final String dev = pubkeyFor(4);
-        final String body = realShape775Response(yushu, yu, shu, dev);
+        final String alice = pubkeyFor(1);
+        final String bob = pubkeyFor(2);
+        final String carol = pubkeyFor(3);
+        final String dave = pubkeyFor(4);
+        final String body = realShape775Response(alice, bob, carol, dave);
         assertEquals(775, body.getBytes(StandardCharsets.UTF_8).length);
 
         final AtomicReference<String> requestedUrl = new AtomicReference<>();
@@ -177,20 +177,20 @@ public class Nip05ResolverTest {
             return response(200, body);
         };
 
-        final byte[] key = Nip05Resolver.resolveRecipient("yushu@srcz.one", fetcher);
-        assertEquals("https://srcz.one/.well-known/nostr.json?name=yushu", requestedUrl.get());
-        assertEquals(yushu, Hex.encode(key));
+        final byte[] key = Nip05Resolver.resolveRecipient("alice@example.org", fetcher);
+        assertEquals("https://example.org/.well-known/nostr.json?name=alice", requestedUrl.get());
+        assertEquals(alice, Hex.encode(key));
 
         try {
-            Nip05Resolver.resolveRecipient("missing@srcz.one", fetcher);
+            Nip05Resolver.resolveRecipient("missing@example.org", fetcher);
             fail("missing name accepted");
         } catch (IllegalArgumentException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("'missing' not found"));
         }
 
-        final String withNonHex = body.replace("\"yushu\":\"" + yushu + "\"", "\"yushu\":\"not-hex\"");
+        final String withNonHex = body.replace("\"alice\":\"" + alice + "\"", "\"alice\":\"not-hex\"");
         try {
-            Nip05Resolver.resolveRecipient("yushu@srcz.one", url -> response(200, withNonHex));
+            Nip05Resolver.resolveRecipient("alice@example.org", url -> response(200, withNonHex));
             fail("non-hex pubkey accepted");
         } catch (IllegalArgumentException e) {
             assertTrue(e.getMessage(), e.getMessage().contains("64-char hex"));
