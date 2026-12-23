@@ -48,9 +48,9 @@ public class DailySummaryParser extends XiaomiActivityParser {
     /**
      * Ordered slot list shared by all supported daily-summary versions. Slot index
      * matches the bit position in the per-version validity bitmap (MSB-first within
-     * each header byte). Each slot always consumes its byte count; only the setter
-     * call is gated on the bit so undefined bytes are discarded rather than stored.
-     * Older versions read the first N slots; newer versions read the full table.
+     * each header byte). Each slot consumes its byte count; only the setter call is
+     * gated on the bit so undefined bytes are discarded rather than stored. Older
+     * versions read the first N slots; newer versions read the full table.
      */
     private static final SlotReader[] SLOTS = {
             /*  0 steps                       */ (b, s, v) -> { final int x = b.getInt();             if (v) s.setSteps(x); },
@@ -93,6 +93,15 @@ public class DailySummaryParser extends XiaomiActivityParser {
             /* 29 reserved (1 byte)           */ (b, s, v) -> { b.get(); },
             /* 30 reserved (2 bytes)          */ (b, s, v) -> { b.getShort(); },
             /* 31 reserved (2 bytes)          */ (b, s, v) -> { b.getShort(); },
+    };
+
+    /**
+     * Byte count consumed by each entry in {@link #SLOTS}, in the same order.
+     * Keep in sync with {@link #SLOTS}.
+     */
+    private static final int[] SLOT_SIZES = {
+            4, 2, 1, 1, 1, 4, 1, 4, 1, 1, 1, 1, 3, 2, 2, 1,
+            1, 4, 1, 4, 1, 2, 2, 1, 1, 1, 1, 2, 1, 1, 2, 2,
     };
 
     @Override
@@ -176,6 +185,13 @@ public class DailySummaryParser extends XiaomiActivityParser {
         sample.setTimezone(fileId.getTimezone());
 
         for (int i = 0; i < slotCount; i++) {
+            if (buf.remaining() < SLOT_SIZES[i]) {
+                // The band may omit trailing reserved slots (e.g. v5 files ending at
+                // slot 29), so stop instead of running into a BufferUnderflow.
+                LOG.debug("Daily summary truncated before slot {} ({} bytes needed, {} remaining)",
+                        i, SLOT_SIZES[i], buf.remaining());
+                break;
+            }
             SLOTS[i].read(buf, sample, validData(header, i));
         }
         return sample;

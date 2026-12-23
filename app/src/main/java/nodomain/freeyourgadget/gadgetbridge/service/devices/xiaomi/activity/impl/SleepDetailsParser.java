@@ -19,6 +19,8 @@ package nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.imp
 import android.content.Context;
 import android.widget.Toast;
 
+import androidx.annotation.VisibleForTesting;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,23 +28,34 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import nodomain.freeyourgadget.gadgetbridge.GBApplication;
 import nodomain.freeyourgadget.gadgetbridge.database.DBHandler;
 import nodomain.freeyourgadget.gadgetbridge.database.DBHelper;
 import nodomain.freeyourgadget.gadgetbridge.devices.HeartPulseSampleProvider;
+import nodomain.freeyourgadget.gadgetbridge.devices.GenericHrvValueSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.GenericRespiratoryRateSampleProvider;
+import nodomain.freeyourgadget.gadgetbridge.devices.GenericSleepScoreSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.XiaomiSleepStageSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.devices.XiaomiSleepTimeSampleProvider;
+import nodomain.freeyourgadget.gadgetbridge.devices.xiaomi.XiaomiSampleProvider;
 import nodomain.freeyourgadget.gadgetbridge.entities.DaoSession;
 import nodomain.freeyourgadget.gadgetbridge.entities.Device;
+import nodomain.freeyourgadget.gadgetbridge.entities.GenericHrvValueSample;
+import nodomain.freeyourgadget.gadgetbridge.entities.GenericSleepScoreSample;
 import nodomain.freeyourgadget.gadgetbridge.entities.HeartPulseSample;
 import nodomain.freeyourgadget.gadgetbridge.entities.User;
 import nodomain.freeyourgadget.gadgetbridge.entities.GenericRespiratoryRateSample;
+import nodomain.freeyourgadget.gadgetbridge.entities.XiaomiActivitySample;
+import nodomain.freeyourgadget.gadgetbridge.entities.XiaomiActivitySampleDao;
 import nodomain.freeyourgadget.gadgetbridge.entities.XiaomiSleepStageSample;
 import nodomain.freeyourgadget.gadgetbridge.entities.XiaomiSleepTimeSample;
 import nodomain.freeyourgadget.gadgetbridge.impl.GBDevice;
+import nodomain.freeyourgadget.gadgetbridge.model.ActivitySample;
 import nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId;
 import nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityParser;
 import nodomain.freeyourgadget.gadgetbridge.util.GB;
@@ -50,8 +63,48 @@ import nodomain.freeyourgadget.gadgetbridge.util.GB;
 public class SleepDetailsParser extends XiaomiActivityParser {
     private static final Logger LOG = LoggerFactory.getLogger(SleepDetailsParser.class);
 
+    @VisibleForTesting
+    Series heartRateSeries;
+    @VisibleForTesting
+    Series spo2Series;
+    @VisibleForTesting
+    Series hrvSeries;
+
+    @VisibleForTesting
+    List<XiaomiSleepTimeSample> summaries = new ArrayList<>();
+    @VisibleForTesting
+    List<XiaomiSleepStageSample> stages = new ArrayList<>();
+    @VisibleForTesting
+    List<HeartPulseSample> heartPulseSamples = new ArrayList<>();
+    @VisibleForTesting
+    List<GenericRespiratoryRateSample> respiratoryRateSamples = new ArrayList<>();
+    @VisibleForTesting
+    boolean stagesParseFailed;
+    @VisibleForTesting
+    int sleepEfficiency = -1;
+    @VisibleForTesting
+    HrvSummary hrvSummary;
+    private long sleepWakeupTimeMs;
+
     @Override
     public boolean parse(final Context context, final GBDevice gbDevice, final XiaomiActivityFileId fileId, final byte[] bytes) {
+        if (!parseData(fileId, bytes)) {
+            return false;
+        }
+        return persist(context, gbDevice, fileId);
+    }
+
+    @VisibleForTesting
+    boolean parseData(final XiaomiActivityFileId fileId, final byte[] bytes) {
+        try {
+            return parseDataInternal(fileId, bytes);
+        } catch (final BufferUnderflowException e) {
+            LOG.warn("Buffer underflow while parsing sleep details header", e);
+            return false;
+        }
+    }
+
+    private boolean parseDataInternal(final XiaomiActivityFileId fileId, final byte[] bytes) {
         // Seems to come both as DetailType.DETAILS (version 2) and DetailType.SUMMARY (version 4, 5)
         final int version = fileId.getVersion();
         final int headerSize;
@@ -64,6 +117,9 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                 break;
             case 5:
                 headerSize = 2;
+                break;
+            case 6: // Smart Band 11
+                headerSize = 3;
                 break;
             default:
                 LOG.warn("Unknown sleep details version {}", fileId.getVersion());
@@ -91,11 +147,14 @@ public class SleepDetailsParser extends XiaomiActivityParser {
 
         final int wakeupTime = buf.getInt();
         headerIdx++;
+        sleepWakeupTimeMs = wakeupTime * 1000L;
 
         int sleepQuality = -1;
         if (fileId.getVersion() >= 4) {
             if (validData(header, headerIdx)) {
                 sleepQuality = buf.get() & 0xff;
+            } else if (version >= 6) {
+                buf.get(); // v6 always has this byte, even if flagged as invalid (e.g. naps)
             }
             headerIdx++;
         }
@@ -115,8 +174,6 @@ public class SleepDetailsParser extends XiaomiActivityParser {
 
         LOG.debug("Sleep sample: bedTime: {}, wakeupTime: {}, isAwake: {}", bedTime, wakeupTime, isAwake);
 
-        final List<XiaomiSleepTimeSample> summaries = new ArrayList<>();
-
         XiaomiSleepTimeSample sample = new XiaomiSleepTimeSample();
         sample.setTimestamp(bedTime * 1000L);
         sample.setWakeupTime(wakeupTime * 1000L);
@@ -124,85 +181,83 @@ public class SleepDetailsParser extends XiaomiActivityParser {
 
         Long intoBedTime = null;
         if (fileId.getVersion() >= 5) {
-            // 9 bytes of unverified metadata. Layout observed in v5 bins:
-            //   off 0..3  u32 LE  unknown counter (no obvious correlation with sleep)
-            //   off 4     u8      always 0 (padding)
-            //   off 5..8  u32 LE  (wakeupTime - bedTime2) in seconds (redundant)
-            buf.get(new byte[9]);
-            final int bedTime2 = buf.getInt(); // around ~30 min before bedTime, is previous one fall asleep time?
-            final int wakeupTime2 = buf.getInt(); // == wakeupTime
-            intoBedTime = bedTime2 * 1000L;
-            sample.setIntoBedTime(intoBedTime);
+            sleepEfficiency = buf.get() & 0xff; // %
+            final int entrySleepDuration = buf.getInt(); // sleep latency, seconds
+            final int inBedDuration = buf.getInt(); // seconds
+            final int bedTime2 = buf.getInt(); // goBedTime
+            final int wakeupTime2 = buf.getInt(); // leaveBedTime
+            if (bedTime2 != 0) { // 0 for naps
+                intoBedTime = bedTime2 * 1000L;
+                sample.setIntoBedTime(intoBedTime);
+            }
             headerIdx += 5;
         }
 
-        // Heart rate samples
+        if (version >= 6) {
+            // Nightly HRV summary block (24 bytes): u16 avg, sd, median, lowerPct, upperPct,
+            // middlePct, u32 timestamp, u16 max, min, baselineMax, baselineMin.
+            hrvSummary = new HrvSummary(
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getInt() & 0xffffffffL,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff,
+                    buf.getShort() & 0xffff
+            );
+            LOG.debug("Sleep HRV summary: avg={} sd={} median={} lowerPct={} upperPct={} middlePct={} ts={} max={} min={} baselineMax={} baselineMin={}",
+                    hrvSummary.avg, hrvSummary.sd, hrvSummary.median,
+                    hrvSummary.lowerPct, hrvSummary.upperPct, hrvSummary.middlePct,
+                    hrvSummary.timestamp, hrvSummary.max, hrvSummary.min,
+                    hrvSummary.baselineMax, hrvSummary.baselineMin);
+            headerIdx += 10;
+        }
+
+        // Heart rate samples, u8 per sample. On Band 11 (v6) these are the only dense per-minute
+        // HR values for the night (the daily details only cover the sparse daytime/awake minutes),
+        // so they are persisted into XiaomiActivitySample alongside the existing samples.
         if (validData(header, headerIdx)) {
             LOG.debug("Heart rate samples from offset {}", Integer.toHexString(buf.position()));
-            final int unit = buf.getShort(); // Time unit (i.e sample rate)
-            final int count = buf.getShort();
-
-            if (count > 0) {
-                // If version is less than 2 firstRecordTime is bedTime
-                if (fileId.getVersion() >= 2) {
-                    final int firstRecordTime = buf.getInt();
-                }
-
-                // Skip count samples - each sample is a u8
-                //   timestamp of each sample is firstRecordTime + (unit * index)
-                buf.position(buf.position() + count);
-            }
+            heartRateSeries = Series.read(buf, version, 1);
         }
         headerIdx++;
 
-        // SpO2 samples
+        // SpO2 samples, u8 per sample. Persisted into XiaomiActivitySample.SPO2, which is where
+        // XiaomiSpo2SampleProvider reads from.
         if (validData(header, headerIdx)) {
             LOG.debug("SpO₂ samples from offset {}", Integer.toHexString(buf.position()));
-            final int unit = buf.getShort(); // Time unit (i.e sample rate)
-            final int count = buf.getShort();
-
-            if (count > 0) {
-                // If version is less than 2 firstRecordTime is bedTime
-                if (fileId.getVersion() >= 2) {
-                    final int firstRecordTime = buf.getInt();
-                }
-
-                // Skip count samples - each sample is a u8
-                //   timestamp of each sample is firstRecordTime + (unit * index)
-                buf.position(buf.position() + count);
-            }
+            spo2Series = Series.read(buf, version, 1);
         }
         headerIdx++;
 
-        // snore samples
+        if (version >= 6) {
+            // HRV samples (ms), u16 per sample
+            if (validData(header, headerIdx)) {
+                LOG.debug("HRV samples from offset {}", Integer.toHexString(buf.position()));
+                hrvSeries = Series.read(buf, version, 2);
+            }
+            headerIdx++;
+
+        }
+
+        // snore samples, float per sample
         if (fileId.getVersion() >= 3) {
             if (validData(header, headerIdx)) {
                 LOG.debug("Snore level samples from offset {}", Integer.toHexString(buf.position()));
-                final int unit = buf.getShort(); // Time unit (i.e sample rate)
-                final int count = buf.getShort();
-
-                if (count > 0) {
-                    // If version is less than 2 firstRecordTime is bedTime
-                    if (fileId.getVersion() >= 2) {
-                        final int firstRecordTime = buf.getInt();
-                    }
-
-                    // Skip count samples - each sample is a float
-                    //   timestamp of each sample is firstRecordTime + (unit * index)
-                    buf.position(buf.position() + count * 4);
-                }
+                Series.read(buf, version, 4);
             }
             headerIdx++;
         }
 
-        final List<XiaomiSleepStageSample> stages = new ArrayList<>();
-        final List<HeartPulseSample> heartPulseSamples = new ArrayList<>();
-        final List<GenericRespiratoryRateSample> respiratoryRateSamples = new ArrayList<>();
         LOG.debug("Sleep stage packets from offset {}", Integer.toHexString(buf.position()));
 
         // Do not crash if we face a buffer underflow, as the next parsing is not 100% fool-proof,
         // and we still want to persist whatever we got so far
-        boolean stagesParseFailed = false;
+        stagesParseFailed = false;
         try {
             while (buf.remaining() >= 17) {
                 if (!readStagePacketHeader(buf)) {
@@ -228,7 +283,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                 //  - Summary = 16,
                 //  - Stages = 17
 
-                if (type == 0x2 || type == 0x3 || type == 0x9 || type == 0xc || type == 0xd || type == 0xe || type == 0xf || type == 0x12) {
+                if (type == 0x2 || type == 0x3 || type == 0x9 || type == 0xc || type == 0xd || type == 0xe || type == 0xf || type == 0x12 || type == 0x13) {
                     // the bytes reserved for the data length are believed to be flags, as they
                     // do not actually have any data following the headers
                     continue;
@@ -309,7 +364,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                         stageSample.setStage(decodeStage(stage));
                         stages.add(stageSample);
 
-                        currentTime += offsetMinutes * 60000;
+                        currentTime += offsetMinutes * 60000L;
                     }
                 } else if (type == 0xa) {
                     // Per-sample sleep readouts: 4 bytes per record.
@@ -325,7 +380,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                     // so records are spaced evenly across that window.
                     final int recordCount = dataLen / 4;
                     if (recordCount > 0) {
-                        final long packetEndMs = Math.round(ts / 1_000_000.0);
+                        final long packetEndMs = ts / 1_000_000L;
                         final long windowMs = 10L * 60L * 1000L;
                         final long windowStartMs = packetEndMs - windowMs;
                         for (int i = 0; i < recordCount; i++) {
@@ -350,7 +405,7 @@ public class SleepDetailsParser extends XiaomiActivityParser {
                     }
                 } else if (type == 0x65) {
                     // Sentinel/manifest packet. Appears exactly once per file. Body is
-                    // consistently the 4-byte sequence `01 02 07 04` across all sampled v5 files.
+                    // consistently the 4-byte sequence `01 03 02 2b` across all sampled v6 files.
                     LOG.debug("Sleep details sentinel packet 0x65 body {}", GB.hexdump(data));
                 }
             }
@@ -363,7 +418,11 @@ public class SleepDetailsParser extends XiaomiActivityParser {
             // We did not manage to find sleep stage samples - ensure we at least persist the base one
             summaries.add(sample);
         }
+        return true;
+    }
 
+    private boolean persist(final Context context, final GBDevice gbDevice, final XiaomiActivityFileId fileId) {
+        final int version = fileId.getVersion();
         boolean persistSuccess = !stagesParseFailed;
 
         // save all the samples that we got
@@ -394,6 +453,28 @@ public class SleepDetailsParser extends XiaomiActivityParser {
             GB.toast(context, "Error saving sleep sample", Toast.LENGTH_LONG, GB.ERROR);
             LOG.error("Error saving sleep sample", e);
             persistSuccess = false;
+        }
+
+        // Save the sleep efficiency as the generic sleep score (0-100). It is keyed by the
+        // wakeup time so it falls on the day the user woke up; insertOrReplace on
+        // (timestamp, deviceId) keeps reprocessing the same session idempotent.
+        if (version >= 6 && sleepEfficiency > 0 && sleepEfficiency <= 100 && sleepWakeupTimeMs > 0) {
+            try (DBHandler handler = GBApplication.acquireDB()) {
+                final DaoSession session = handler.getDaoSession();
+
+                final GenericSleepScoreSample scoreSample = new GenericSleepScoreSample();
+                scoreSample.setTimestamp(sleepWakeupTimeMs);
+                scoreSample.setSleepScore(sleepEfficiency);
+
+                if (!new GenericSleepScoreSampleProvider(gbDevice, session)
+                        .persistSamples(Collections.singletonList(scoreSample), context)) {
+                    persistSuccess = false;
+                }
+            } catch (final Exception e) {
+                GB.toast(context, "Error saving sleep score sample", Toast.LENGTH_LONG, GB.ERROR);
+                LOG.error("Error saving sleep score sample", e);
+                persistSuccess = false;
+            }
         }
 
         if (!stagesParseFailed && !stages.isEmpty()) {
@@ -437,7 +518,225 @@ public class SleepDetailsParser extends XiaomiActivityParser {
             }
         }
 
+        if (hrvSeries != null) {
+            final List<GenericHrvValueSample> hrvSamples = new ArrayList<>();
+            for (int i = 0; i < hrvSeries.values.length; i++) {
+                if (hrvSeries.values[i] > 0 && hrvSeries.values[i] != 0xffff) {
+                    final GenericHrvValueSample hrvSample = new GenericHrvValueSample();
+                    hrvSample.setTimestamp(hrvSeries.getTimestamp(i));
+                    hrvSample.setValue(hrvSeries.values[i]);
+                    hrvSamples.add(hrvSample);
+                }
+            }
+
+            try (DBHandler handler = GBApplication.acquireDB()) {
+                final DaoSession session = handler.getDaoSession();
+                new GenericHrvValueSampleProvider(gbDevice, session).persistSamples(hrvSamples, context);
+            } catch (final Exception e) {
+                LOG.error("Error saving sleep hrv samples", e);
+                persistSuccess = false;
+            }
+        }
+
+        // Persist the dense per-minute heart rate and SpO2 series from the sleep header into
+        // XiaomiActivitySample. On Band 11 (v6) the daily details do not cover the sleep minutes,
+        // so without this the night only has the sparse daytime samples. The merge below keeps
+        // whatever other fields an already-existing sample at the same minute holds.
+        if (version >= 6 && (heartRateSeries != null || spo2Series != null)) {
+            // timestamp (seconds) -> sample, so HR and SpO2 for the same minute share one row
+            final Map<Integer, XiaomiActivitySample> sampleByTimestamp = new HashMap<>();
+
+            if (heartRateSeries != null) {
+                for (int i = 0; i < heartRateSeries.values.length; i++) {
+                    final int hr = heartRateSeries.values[i];
+                    if (hr <= 0 || hr >= 255) {
+                        continue;
+                    }
+                    final int tsSec = (int) (heartRateSeries.getTimestamp(i) / 1000L);
+                    final XiaomiActivitySample activitySample = sampleByTimestamp.computeIfAbsent(tsSec, ts -> {
+                        final XiaomiActivitySample s = new XiaomiActivitySample();
+                        s.setTimestamp(ts);
+                        return s;
+                    });
+                    activitySample.setHeartRate(hr);
+                }
+            }
+
+            if (spo2Series != null) {
+                for (int i = 0; i < spo2Series.values.length; i++) {
+                    final int spo2 = spo2Series.values[i];
+                    if (spo2 < 50 || spo2 > 100) {
+                        continue;
+                    }
+                    final int tsSec = (int) (spo2Series.getTimestamp(i) / 1000L);
+                    final XiaomiActivitySample activitySample = sampleByTimestamp.computeIfAbsent(tsSec, ts -> {
+                        final XiaomiActivitySample s = new XiaomiActivitySample();
+                        s.setTimestamp(ts);
+                        return s;
+                    });
+                    activitySample.setSpo2(spo2);
+                }
+            }
+
+            try (DBHandler handler = GBApplication.acquireDB()) {
+                final DaoSession session = handler.getDaoSession();
+
+                final XiaomiSampleProvider sampleProvider = new XiaomiSampleProvider(gbDevice, session);
+                final Device device = DBHelper.getDevice(gbDevice, session);
+                final User user = DBHelper.getUser(session);
+
+                // Merge with rows that already exist (e.g. sparse daily-details samples during
+                // the night), instead of insertOrReplace which would wipe their steps / intensity
+                final Map<Integer, XiaomiActivitySample> existing = new HashMap<>();
+                if (!sampleByTimestamp.isEmpty()) {
+                    final int minTs = Collections.min(sampleByTimestamp.keySet());
+                    final int maxTs = Collections.max(sampleByTimestamp.keySet());
+                    final List<XiaomiActivitySample> existingSamples = session.getXiaomiActivitySampleDao().queryBuilder()
+                            .where(
+                                    XiaomiActivitySampleDao.Properties.DeviceId.eq(device.getId()),
+                                    XiaomiActivitySampleDao.Properties.Timestamp.ge(minTs),
+                                    XiaomiActivitySampleDao.Properties.Timestamp.le(maxTs)
+                            ).list();
+                    for (final XiaomiActivitySample existingSample : existingSamples) {
+                        existing.put(existingSample.getTimestamp(), existingSample);
+                    }
+                }
+
+                final List<XiaomiActivitySample> toPersist = new ArrayList<>();
+                for (final Map.Entry<Integer, XiaomiActivitySample> entry : sampleByTimestamp.entrySet()) {
+                    final int tsSec = entry.getKey();
+                    final XiaomiActivitySample pending = entry.getValue();
+
+                    final XiaomiActivitySample target = existing.get(tsSec);
+                    if (target != null) {
+                        // only fill in the fields we have
+                        boolean changed = false;
+                        if (pending.getHeartRate() != 0) {
+                            target.setHeartRate(pending.getHeartRate());
+                            changed = true;
+                        }
+                        if (pending.getSpo2() != null && pending.getSpo2() != 0) {
+                            target.setSpo2(pending.getSpo2());
+                            changed = true;
+                        }
+                        if (changed) {
+                            toPersist.add(target);
+                        }
+                    } else {
+                        pending.setDevice(device);
+                        pending.setUser(user);
+                        pending.setProvider(sampleProvider);
+                        pending.setActiveCalories(ActivitySample.NOT_MEASURED);
+                        pending.setDistanceCm(ActivitySample.NOT_MEASURED);
+                        pending.setEnergy(ActivitySample.NOT_MEASURED);
+                        toPersist.add(pending);
+                    }
+                }
+
+                if (!toPersist.isEmpty()) {
+                    sampleProvider.addGBActivitySamples(toPersist);
+                }
+            } catch (final Exception e) {
+                GB.toast(context, "Error saving sleep activity samples", Toast.LENGTH_LONG, GB.ERROR);
+                LOG.error("Error saving sleep activity samples", e);
+                persistSuccess = false;
+            }
+        }
+
         return persistSuccess;
+    }
+
+    /**
+     * The 24-byte v6 nightly HRV summary block from the sleep header. The per-minute HRV values
+     * are parsed from the HRV series; this is the band's own summary of the night.
+     */
+    @VisibleForTesting
+    static class HrvSummary {
+        final int avg;
+        final int sd;
+        final int median;
+        final int lowerPct;
+        final int upperPct;
+        final int middlePct;
+        final long timestamp;
+        final int max;
+        final int min;
+        final int baselineMax;
+        final int baselineMin;
+
+        HrvSummary(final int avg,
+                   final int sd,
+                   final int median,
+                   final int lowerPct,
+                   final int upperPct,
+                   final int middlePct,
+                   final long timestamp,
+                   final int max,
+                   final int min,
+                   final int baselineMax,
+                   final int baselineMin) {
+            this.avg = avg;
+            this.sd = sd;
+            this.median = median;
+            this.lowerPct = lowerPct;
+            this.upperPct = upperPct;
+            this.middlePct = middlePct;
+            this.timestamp = timestamp;
+            this.max = max;
+            this.min = min;
+            this.baselineMax = baselineMax;
+            this.baselineMin = baselineMin;
+        }
+    }
+
+    /**
+     * A series of samples in the sleep details header: u16 unit (seconds per sample), u16 count,
+     * u32 firstRecordTime (version 2+, otherwise bedTime), followed by count samples.
+     */
+    @VisibleForTesting
+    static class Series {
+        final int unit;
+        final long firstRecordTime;
+        final int[] values;
+
+        private Series(final int unit, final long firstRecordTime, final int[] values) {
+            this.unit = unit;
+            this.firstRecordTime = firstRecordTime;
+            this.values = values;
+        }
+
+        static Series read(final ByteBuffer buf, final int version, final int bytesPerSample) {
+            final int unit = buf.getShort() & 0xffff;
+            final int count = buf.getShort() & 0xffff;
+            long firstRecordTime = 0;
+            final int[] values = new int[count];
+
+            if (count > 0) {
+                if (version >= 2) {
+                    firstRecordTime = buf.getInt() & 0xffffffffL;
+                }
+
+                for (int i = 0; i < count; i++) {
+                    switch (bytesPerSample) {
+                        case 1:
+                            values[i] = buf.get() & 0xff;
+                            break;
+                        case 2:
+                            values[i] = buf.getShort() & 0xffff;
+                            break;
+                        default:
+                            buf.position(buf.position() + bytesPerSample); // skip (e.g. float)
+                    }
+                }
+            }
+
+            return new Series(unit, firstRecordTime, values);
+        }
+
+        /** Timestamp of sample i in milliseconds */
+        long getTimestamp(final int i) {
+            return (firstRecordTime + (long) unit * i) * 1000L;
+        }
     }
 
     private static boolean readStagePacketHeader(final ByteBuffer buffer) {
